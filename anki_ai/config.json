@@ -1,0 +1,11 @@
+{
+  "backend": "cli",
+  "model": "claude-sonnet-5-5",
+  "effort": "low",
+  "claude_path": "",
+  "shortcut": "Ctrl+Shift+A",
+  "reveal_answer_on_question_side": false,
+  "show_in_card_buttons": true,
+  "reply_language": "",
+  "panel_width": 440
+}

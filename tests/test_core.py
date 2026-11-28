@@ -1,0 +1,177 @@
+"""Unit tests for the Anki-independent parts. Run: python3 -m unittest discover tests"""
+
+import json
+import os
+import sys
+import threading
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+# Import submodules without running anki_ai/__init__.py (which needs Anki).
+import importlib.util
+import types
+
+pkg = types.ModuleType("anki_ai")
+pkg.__path__ = [os.path.join(ROOT, "anki_ai")]
+sys.modules["anki_ai"] = pkg
+
+from anki_ai import context, prompts, render  # noqa: E402
+from anki_ai.backends import claude_cli  # noqa: E402
+
+
+class HtmlToText(unittest.TestCase):
+    def test_strips_tags_keeps_breaks_and_media(self):
+        s = 'Hello<br>World <b>bold</b> &amp; <img src="a.png"> [sound:x.mp3]<ul><li>one</li><li>two</li></ul>'
+        out = context.html_to_text(s)
+        self.assertIn("Hello\nWorld bold & [image: a.png] [audio: x.mp3]", out)
+        self.assertIn("• one", out)
+        self.assertNotIn("<", out)
+
+    def test_empty(self):
+        self.assertEqual(context.html_to_text(""), "")
+
+
+class CardContextRender(unittest.TestCase):
+    def make(self, side):
+        return context.CardContext(
+            note_type="Basic", fields={"Front": "What is 2+2?", "Back": "4"}, deck="Math",
+            tags=["arith"], question="What is 2+2?", answer="What is 2+2?<hr>4", side=side,
+        )
+
+    def test_question_side_hides_back(self):
+        out = self.make("question").render(reveal_answer=False)
+        self.assertNotIn("Card back", out)
+        self.assertIn("do not reveal", out)
+        self.assertIn("[Front]", out)
+
+    def test_answer_side_shows_back(self):
+        out = self.make("answer").render(reveal_answer=False)
+        self.assertIn("Card back", out)
+        self.assertNotIn("do not reveal", out)
+
+
+class Improvement(unittest.TestCase):
+    names = ["Front", "Back"]
+
+    def test_parse_plain_json(self):
+        r = prompts.parse_improvement(json.dumps({"fields": [{"name": "Back", "value": "Four"}], "rationale": "x"}), self.names)
+        self.assertEqual(r.fields, {"Back": "Four"})
+
+    def test_parse_fenced_with_prose_and_unknown_field(self):
+        text = 'Sure!\n```json\n{"fields": [{"name": "Nope", "value": "a"}, {"name": "Front", "value": "Q"}], "rationale": "r"}\n```'
+        r = prompts.parse_improvement(text, self.names)
+        self.assertEqual(r.fields, {"Front": "Q"})
+
+    def test_parse_dict_form(self):
+        r = prompts.parse_improvement('{"fields": {"Front": "Q"}, "rationale": ""}', self.names)
+        self.assertEqual(r.fields, {"Front": "Q"})
+
+    def test_invalid(self):
+        with self.assertRaises(prompts.ImprovementParseError):
+            prompts.parse_improvement("no json here", self.names)
+
+    def test_schema_enum_and_request(self):
+        s = prompts.improve_schema(self.names)
+        self.assertEqual(s["properties"]["fields"]["items"]["properties"]["name"]["enum"], self.names)
+        req = prompts.improve_request(self.names, "add an example")
+        self.assertIn('"Front"', req)
+        self.assertIn("{{c1::", req)
+        self.assertIn("add an example", req)
+
+    def test_quick_actions(self):
+        self.assertEqual([a.label for a in prompts.QUICK_ACTIONS],
+                         ["Explain intuitively", "Give example", "Improve card", "Fact-check"])
+        self.assertTrue(prompts.factcheck_found_issues("- ❌ wrong"))
+        self.assertFalse(prompts.factcheck_found_issues("- ✅ fine"))
+
+
+class CliStream(unittest.TestCase):
+    def test_partial_messages(self):
+        p = claude_cli.StreamParser()
+        lines = [
+            {"type": "system", "subtype": "init"},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hel"}}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hmm"}}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "lo"}}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Hello"}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "Hello"},
+        ]
+        deltas = [d for l in lines for d in p.feed(json.dumps(l))]
+        self.assertEqual(deltas, ["Hel", "lo"])
+        self.assertEqual(p.text, "Hello")
+        self.assertIsNone(p.error)
+
+    def test_no_partials_falls_back_to_assistant_message(self):
+        p = claude_cli.StreamParser()
+        deltas = list(p.feed(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hi"}]}})))
+        self.assertEqual(deltas, ["Hi"])
+
+    def test_error_result(self):
+        p = claude_cli.StreamParser()
+        p.feed(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login"}))
+        self.assertIn("Not logged in", p.error)
+        self.assertIn("isn't signed in", claude_cli._friendly_error(p.error))
+
+    def test_garbage_lines_ignored(self):
+        p = claude_cli.StreamParser()
+        self.assertEqual(list(p.feed("not json")), [])
+
+    def test_flatten(self):
+        msgs = [{"role": "user", "content": "A"}, {"role": "assistant", "content": "B"}, {"role": "user", "content": "C"}]
+        out = claude_cli.flatten_conversation(msgs)
+        self.assertIn("A", out)
+        self.assertIn("B", out)
+        self.assertTrue(out.rstrip().endswith("C"))
+        self.assertEqual(claude_cli.flatten_conversation(msgs[:1]), "A")
+
+    def test_fake_cli_end_to_end(self):
+        """Runs the backend against a fake `claude` script to exercise the subprocess plumbing."""
+        import tempfile
+        d = tempfile.mkdtemp()
+        fake = os.path.join(d, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "cat > /dev/null\n"
+                    "echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi \"}}}'\n"
+                    "echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"there\"}}}'\n"
+                    "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Hi there\"}'\n")
+        os.chmod(fake, 0o755)
+        b = claude_cli.ClaudeCliBackend("claude-sonnet-5-5", fake)
+        got = []
+        text = b.stream("sys", [{"role": "user", "content": "q"}], got.append, threading.Event())
+        self.assertEqual(text, "Hi there")
+        self.assertEqual(got, ["Hi ", "there"])
+
+    def test_fake_cli_drops_unknown_flag(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        fake = os.path.join(d, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "for a in \"$@\"; do if [ \"$a\" = \"--tools\" ]; then echo \"error: unknown option '--tools'\" >&2; exit 1; fi; done\n"
+                    "cat > /dev/null\n"
+                    "echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'\n")
+        os.chmod(fake, 0o755)
+        b = claude_cli.ClaudeCliBackend("m", fake)
+        self.assertEqual(b.stream("s", [{"role": "user", "content": "q"}], lambda _: None, threading.Event()), "ok")
+        self.assertIn("--tools", b._dropped_flags)
+
+
+@unittest.skipIf(importlib.util.find_spec("markdown") is None, "markdown not installed (it ships with Anki)")
+class Render(unittest.TestCase):
+    def test_math_survives_markdown(self):
+        out = render.markdown_to_html(r"**Mean** is \(\mu_1 = \frac{a_1}{n}\) and $x_2$ and $$a*b$$")
+        self.assertIn(r"\(\mu_1 = \frac{a_1}{n}\)", out)
+        self.assertIn(r"\(x_2\)", out)
+        self.assertIn(r"\[a*b\]", out)
+        self.assertIn("<strong>Mean</strong>", out)
+
+    def test_prices_are_not_math(self):
+        out = render.markdown_to_html("It costs $5 and $10 total.")
+        self.assertNotIn(r"\(", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

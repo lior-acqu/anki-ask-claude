@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+dist/
+anki_ai/meta.json
+anki_ai/user_files/
+.DS_Store
+anki_ai/vendor/
+._*
