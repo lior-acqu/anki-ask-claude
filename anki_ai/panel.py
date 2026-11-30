@@ -313,12 +313,43 @@ class ChatWidget(QWidget):
     def _finish_reply(self, reply: ChatMessage, text: str, kind: str, target_key) -> None:
         self._stop()
         reply.pending = False
-        reply.display = text or reply.display
-        reply.content = reply.display
+        visible, new_cards = prompts.extract_new_cards(text or reply.display)
+        if new_cards and not visible:
+            visible = "Adding a new card."
+        reply.display = visible
+        reply.content = visible
+        if new_cards:
+            self._add_new_cards(reply, new_cards, target_key)
         if kind == "factcheck" and prompts.factcheck_found_issues(reply.display):
             reply.actions.append(("Apply fix", f"fix:{self.messages.index(reply)}"))
         self._render()
         self.web.eval("aiTypeset();")
+
+    def _add_new_cards(self, reply: ChatMessage, new_cards: list, target_key) -> None:
+        from . import newcards
+
+        summary = "; ".join(f"Front: {html_to_text(c.front)} / Back: {html_to_text(c.back)}" for c in new_cards)
+        reply.content = (reply.content + f"\n\n(Added {len(new_cards)} new card(s) to the deck: {summary})").strip()
+        if self.target is None or self.target.key != target_key:
+            self.messages.append(ChatMessage("error", "The card changed before the new card could be added."))
+            return
+        deck_id = self.target.deck_id()
+        info = ChatMessage("info", "Adding card…")
+        self.messages.append(info)
+
+        def done(note_ids: list[int]) -> None:
+            n = len(note_ids)
+            info.display = (
+                f"Added {n} new card{'s' if n != 1 else ''} to **{newcards.deck_name(deck_id)}** "
+                f"(tagged `{newcards.TAG}`). Edit → Undo removes {'them' if n != 1 else 'it'}."
+            )
+            info.actions = [("Show in browser", "browse:" + ",".join(str(i) for i in note_ids))]
+            self._render(scroll=True)
+
+        try:
+            newcards.add_cards(self.window(), deck_id, new_cards, done)
+        except Exception as e:  # noqa: BLE001
+            info.role, info.display = "error", f"Couldn't add the card: {e}"
 
     def _finish_cancel(self, reply: ChatMessage) -> None:
         self._stop()
@@ -444,6 +475,12 @@ class ChatWidget(QWidget):
             if 0 <= idx < len(self.messages):
                 fc = self.messages[idx].display
                 self.improve(prompts.FIX_FROM_FACTCHECK.format(factcheck=fc), display="**Apply fact-check fixes**")
+        elif cmd.startswith("browse:"):
+            from .newcards import open_in_browser
+
+            ids = [int(x) for x in cmd.split(":", 1)[1].split(",") if x]
+            if ids:
+                open_in_browser(ids)
         elif cmd.startswith("review:"):
             idx = int(cmd.split(":", 1)[1])
             if 0 <= idx < len(self.messages):
@@ -490,7 +527,8 @@ class ChatWidget(QWidget):
         else:
             parts = []
             for i, m in enumerate(self.messages):
-                inner = markdown_to_html(m.display) if m.display else ""
+                shown = prompts.extract_new_cards(m.display)[0] if m.role == "assistant" else m.display
+                inner = markdown_to_html(shown) if shown else ""
                 cls = f"msg {m.role}" + (" pending" if m.pending else "")
                 if m.actions:
                     links = "".join(

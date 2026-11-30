@@ -18,7 +18,23 @@ paragraph or a few bullets over long essays, unless they ask for depth.
 - If you are unsure or the card might be wrong, say so plainly.
 - Format with Markdown. Write math in LaTeX using \\( ... \\) for inline and \\[ ... \\] \
 for display math (never $...$).
-- You only see the card's text; images and audio appear as [image: file] / [audio: file] markers.\
+- You only see the card's text; images and audio appear as [image: file] / [audio: file] markers.
+
+Adding new cards:
+- Only when the user explicitly asks you to add/create/make a new card (in any language), \
+add exactly one fenced code block with the language tag `anki-card` in this format \
+(repeat the Front/Back pair if they ask for several cards):
+```anki-card
+Front: <question>
+Back: <answer, may span several lines>
+```
+- Unless the user says what the card should cover, base it on the most recent topic of \
+the conversation (not simply a copy of the current card).
+- Write good spaced-repetition cards: one idea, an unambiguous question on the front, a \
+concise answer on the back. Use the same language as the current card. Simple HTML \
+(<b>, <i>, <br>, <ul>) and LaTeX with \\( \\) / \\[ \\] are allowed.
+- Outside the block, say in one short sentence which card you are adding. The app creates \
+the card automatically from the block and hides the block itself.\
 """
 
 LANGUAGE_HINT = "\nAlways reply in {language}."
@@ -173,3 +189,51 @@ FIX_FROM_FACTCHECK = (
 
 def factcheck_found_issues(text: str) -> bool:
     return "❌" in text or "⚠️" in text or "⚠" in text
+
+
+# ---------------------------------------------------------------- new cards
+
+_NEW_CARD_RE = re.compile(r"```anki-card[^\n]*\n(.*?)```", re.S)
+_OPEN_BLOCK = "```anki-card"
+
+
+@dataclass
+class NewCard:
+    front: str
+    back: str
+
+
+_PAIR_RE = re.compile(r"^\s*front\s*:\s*(.*?)^\s*back\s*:\s*(.*?)(?=^\s*front\s*:|\Z)", re.S | re.M | re.I)
+
+
+def _lines_to_html(value: str) -> str:
+    if re.search(r"<(br|p|div|ul|ol|li|table)\b", value, re.I):
+        return value
+    return value.replace("\n", "<br>")
+
+
+def _parse_card_block(body: str) -> list[NewCard]:
+    cards = []
+    for m in _PAIR_RE.finditer(body):
+        front, back = m.group(1).strip(), m.group(2).strip()
+        if front and back:
+            cards.append(NewCard(_lines_to_html(front), _lines_to_html(back)))
+    return cards
+
+
+def extract_new_cards(text: str) -> tuple[str, list[NewCard]]:
+    """Split a reply into the visible text and any cards Claude asked to create.
+
+    An unfinished block (still streaming) is hidden but yields no card yet.
+    """
+    cards: list[NewCard] = []
+
+    def collect(m: re.Match) -> str:
+        cards.extend(_parse_card_block(m.group(1)))
+        return ""
+
+    visible = _NEW_CARD_RE.sub(collect, text)
+    cut = visible.find(_OPEN_BLOCK)
+    if cut != -1:  # block still streaming in
+        visible = visible[:cut]
+    return visible.strip(), cards

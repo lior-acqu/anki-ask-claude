@@ -87,6 +87,39 @@ class Improvement(unittest.TestCase):
         self.assertFalse(prompts.factcheck_found_issues("- ✅ fine"))
 
 
+class NewCards(unittest.TestCase):
+    def test_single_card_with_latex_and_multiline_back(self):
+        text = (
+            "Sure, I'll add a card about the chain rule.\n\n"
+            "```anki-card\nFront: What is the derivative of \\(f(g(x))\\)?\n"
+            "Back: \\(f'(g(x)) \\cdot g'(x)\\)\nby the chain rule\n```\n"
+        )
+        visible, cards = prompts.extract_new_cards(text)
+        self.assertEqual(visible, "Sure, I'll add a card about the chain rule.")
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].front, r"What is the derivative of \(f(g(x))\)?")
+        self.assertEqual(cards[0].back, r"\(f'(g(x)) \cdot g'(x)\)<br>by the chain rule")
+
+    def test_several_cards_and_html_kept(self):
+        text = "```anki-card\nFront: A\nBack: <ul>\n<li>x</li>\n</ul>\nfront: B\nback: 2\n```"
+        visible, cards = prompts.extract_new_cards(text)
+        self.assertEqual(visible, "")
+        self.assertEqual([(c.front, c.back) for c in cards], [("A", "<ul>\n<li>x</li>\n</ul>"), ("B", "2")])
+
+    def test_streaming_block_hidden_without_card(self):
+        visible, cards = prompts.extract_new_cards("Adding it.\n```anki-card\nFront: half")
+        self.assertEqual(visible, "Adding it.")
+        self.assertEqual(cards, [])
+
+    def test_plain_reply_untouched(self):
+        visible, cards = prompts.extract_new_cards("Just an answer with ```python\ncode\n```")
+        self.assertIn("```python", visible)
+        self.assertEqual(cards, [])
+
+    def test_system_prompt_mentions_format(self):
+        self.assertIn("```anki-card", prompts.SYSTEM_PROMPT)
+
+
 class CliStream(unittest.TestCase):
     def test_partial_messages(self):
         p = claude_cli.StreamParser()

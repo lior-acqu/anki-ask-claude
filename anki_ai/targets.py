@@ -22,6 +22,10 @@ class ReviewTarget:
     def note(self):
         return mw.col.get_note(self.note_id)
 
+    def deck_id(self) -> int:
+        # For cards in a filtered deck, use the card's home deck.
+        return self.card.odid or self.card.did
+
     def apply(self, parent, new_fields: dict[str, str]) -> None:
         note = self.note()
         for name, value in new_fields.items():
@@ -44,6 +48,15 @@ class EditorTarget:
 
     def note(self):
         return self.editor.note
+
+    def deck_id(self) -> int:
+        card = getattr(self.editor, "card", None)
+        if card is not None:
+            return card.odid or card.did
+        chooser = getattr(self.editor.parentWindow, "deck_chooser", None)  # Add window
+        if chooser is not None:
+            return chooser.selected_deck_id
+        return mw.col.decks.get_current_id()
 
     def apply(self, parent, new_fields: dict[str, str]) -> None:
         editor = self.editor
