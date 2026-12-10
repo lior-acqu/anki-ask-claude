@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .base import Backend, BackendError, Cancelled  # noqa: F401
+from .base import Backend, BackendError, Cancelled, NotSignedIn  # noqa: F401
 
 
 def make_backend(cfg: dict) -> "Backend":

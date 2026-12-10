@@ -145,7 +145,8 @@ class CliStream(unittest.TestCase):
         p = claude_cli.StreamParser()
         p.feed(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login"}))
         self.assertIn("Not logged in", p.error)
-        self.assertIn("isn't signed in", claude_cli._friendly_error(p.error))
+        self.assertIsInstance(claude_cli._make_error(p.error), claude_cli.NotSignedIn)
+        self.assertNotIsInstance(claude_cli._make_error("usage limit reached"), claude_cli.NotSignedIn)
 
     def test_garbage_lines_ignored(self):
         p = claude_cli.StreamParser()
@@ -176,6 +177,41 @@ class CliStream(unittest.TestCase):
         text = b.stream("sys", [{"role": "user", "content": "q"}], got.append, threading.Event())
         self.assertEqual(text, "Hi there")
         self.assertEqual(got, ["Hi ", "there"])
+
+    def _fake(self, body):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fake = os.path.join(tmp.name, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(fake, 0o755)
+        return claude_cli.ClaudeCliBackend("m", fake)
+
+    def test_expired_sign_in_is_an_error_not_a_reply(self):
+        """Claude Code 2.1 sends the failure as a synthetic assistant message plus an error result."""
+        msg = "Failed to authenticate: this login reached its time limit. Run `claude auth login` to sign in again"
+        lines = [
+            {"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": msg}]}},
+            {"type": "result", "subtype": "success", "is_error": True, "result": msg},
+        ]
+        b = self._fake("cat > /dev/null\ncat <<'END'\n" + "\n".join(map(json.dumps, lines)) + "\nEND\nexit 1\n")
+        got = []
+        with self.assertRaises(claude_cli.NotSignedIn):
+            b.stream("s", [{"role": "user", "content": "q"}], got.append, threading.Event())
+        self.assertEqual(got, [])
+
+    def test_sign_in_success_failure_cancel_timeout(self):
+        ok = self._fake('[ "$1 $2 $3" = "auth login --claudeai" ] || exit 1\n')
+        ok.sign_in(threading.Event())
+        with self.assertRaises(claude_cli.NotSignedIn):
+            self._fake("exit 1\n").sign_in(threading.Event())
+        cancelled = threading.Event()
+        cancelled.set()
+        with self.assertRaises(claude_cli.Cancelled):
+            self._fake("exec sleep 30\n").sign_in(cancelled)
+        with self.assertRaises(claude_cli.NotSignedIn):
+            self._fake("exec sleep 30\n").sign_in(threading.Event(), timeout=0.3)
 
     def test_fake_cli_drops_unknown_flag(self):
         import tempfile

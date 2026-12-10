@@ -15,9 +15,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Callable, Iterable
 
-from .base import BackendError, Cancelled, Message
+from .base import BackendError, Cancelled, Message, NotSignedIn
 
 COMMON_LOCATIONS = [
     "~/.local/bin/claude",
@@ -79,6 +80,7 @@ class StreamParser:
         self.text_parts: list[str] = []
         self.result: str | None = None
         self.error: str | None = None
+        self.synthetic = ""
 
     def feed(self, line: str) -> Iterable[str]:
         line = line.strip()
@@ -99,13 +101,18 @@ class StreamParser:
                 return [text]
             return []
         if kind == "assistant" and not self.saw_partial:
-            content = (obj.get("message") or {}).get("content") or []
-            texts = [b.get("text", "") for b in content if b.get("type") == "text"]
+            message = obj.get("message") or {}
+            texts = [b.get("text", "") for b in message.get("content") or [] if b.get("type") == "text"]
+            if message.get("model") == "<synthetic>":
+                # Claude Code reports its own failures (e.g. an expired sign-in) as a reply.
+                # The "result" line says whether it really was an error.
+                self.synthetic = "".join(texts)
+                return []
             self.text_parts.extend(texts)
             return texts
         if kind == "result":
             if obj.get("is_error") or obj.get("subtype", "success") != "success":
-                self.error = str(obj.get("result") or obj.get("subtype") or "Unknown error")
+                self.error = str(obj.get("result") or self.synthetic or obj.get("subtype") or "Unknown error")
             else:
                 self.result = obj.get("result")
         return []
@@ -113,7 +120,7 @@ class StreamParser:
     @property
     def text(self) -> str:
         joined = "".join(self.text_parts)
-        return joined if joined.strip() else (self.result or "")
+        return joined if joined.strip() else (self.result or self.synthetic)
 
 
 class ClaudeCliBackend:
@@ -240,9 +247,9 @@ class ClaudeCliBackend:
                 for flag in OPTIONAL_FLAGS:
                     if flag[0] in stderr and flag[0] not in self._dropped_flags:
                         raise _UnknownFlag(flag[0])
-            raise BackendError(_friendly_error(parser.error or stderr or f"exit code {proc.returncode}"))
-        if parser.error and not parser.text:
-            raise BackendError(_friendly_error(parser.error))
+            raise _make_error(parser.error or stderr or f"exit code {proc.returncode}")
+        if parser.error:
+            raise _make_error(parser.error)
         return parser.text
 
     # ------------------------------------------------------------ Backend API
@@ -256,6 +263,36 @@ class ClaudeCliBackend:
             "JSON schema:\n" + json.dumps(schema)
         )
         return self._run(system, prompt, None, cancel)
+
+    def sign_in(self, cancel: threading.Event, timeout: float = 300) -> None:
+        """Opens the browser sign-in and waits until it's finished, cancelled or timed out."""
+        cmd = [self._binary(), "auth", "login", "--claudeai"]
+        kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=self._env(),
+                **kwargs,
+            )
+        except OSError as e:
+            raise BackendError(f"Couldn't start the sign-in: {e}") from e
+        deadline = time.monotonic() + timeout
+        while proc.poll() is None:
+            cancelled = cancel.wait(0.2)
+            if cancelled or time.monotonic() > deadline:
+                proc.kill()
+                proc.wait()
+                if cancelled:
+                    raise Cancelled()
+                raise NotSignedIn("The sign-in wasn't finished in time. Please try again.")
+        if proc.returncode != 0:
+            raise NotSignedIn(
+                "The sign-in didn't work. Try again, or run "
+                "`~/.local/bin/claude auth login` in a terminal to see the details."
+            )
 
     def check(self) -> str:
         path = self._binary()
@@ -276,13 +313,13 @@ class _UnknownFlag(Exception):
         self.flag = flag
 
 
-def _friendly_error(msg: str) -> str:
+def _make_error(msg: str) -> BackendError:
     low = msg.lower()
-    if "login" in low or "not logged in" in low or "authenticat" in low or "invalid api key" in low:
-        return (
-            "Claude Code isn't signed in. Open a terminal, run `claude`, and sign in with "
-            f"your Claude account (Pro/Max). Details: {msg}"
+    if any(hint in low for hint in ("/login", "auth login", "not logged in", "authenticat", "invalid api key")):
+        return NotSignedIn(
+            "Claude Code isn't signed in, or the sign-in has expired. Use the **Sign in** button in the "
+            "Ask Claude panel, or run `~/.local/bin/claude auth login` in a terminal."
         )
     if "usage limit" in low or "rate limit" in low or "limit reached" in low:
-        return f"Your Claude plan's usage limit was reached. Details: {msg}"
-    return f"Claude Code error: {msg}"
+        return BackendError(f"Your Claude plan's usage limit was reached. Details: {msg}")
+    return BackendError(f"Claude Code error: {msg}")

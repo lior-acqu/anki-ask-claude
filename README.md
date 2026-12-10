@@ -12,7 +12,7 @@ Chat with Claude about the flashcard in front of you, and let it improve or fact
 - Claude is told not to reveal the answer while you're still on the question side (configurable).
 
 ## Connecting to Claude
-1. **Claude Code (default, uses your Pro/Max subscription):** install [Claude Code](https://claude.com/claude-code), run `claude` once in a terminal and sign in. The add-on runs it in the background with tools disabled. This is for personal use only.
+1. **Claude Code (default, uses your Pro/Max subscription):** install [Claude Code](https://claude.com/claude-code), run `claude` once in a terminal and sign in. The add-on runs it in the background with tools disabled. This is for personal use only. When the sign-in expires, the panel shows a **Sign in** button that opens the browser sign-in, then **Ask again** repeats your question.
 2. **API key:** Tools → Ask Claude Settings → "Anthropic API key". The key is stored in the macOS Keychain. Usage is billed per request by Anthropic.
 
 Default model: `claude-sonnet-5-5`. Use **Test connection** in the settings to check your setup.

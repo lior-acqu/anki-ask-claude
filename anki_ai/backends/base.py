@@ -12,6 +12,10 @@ class BackendError(Exception):
     """An error with a message that is safe and useful to show to the user."""
 
 
+class NotSignedIn(BackendError):
+    """Claude Code has no valid sign-in; the panel offers a Sign in button for this."""
+
+
 class Cancelled(Exception):
     pass
 

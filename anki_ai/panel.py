@@ -25,7 +25,7 @@ from aqt.utils import showWarning
 from aqt.webview import AnkiWebView
 
 from . import prompts
-from .backends import BackendError, Cancelled, make_backend
+from .backends import BackendError, Cancelled, NotSignedIn, make_backend
 from .context import html_to_text
 from .render import markdown_to_html
 
@@ -107,7 +107,7 @@ class ChatWidget(QWidget):
         self._busy = False
         self._dirty = False
         self._revealed_answer_pending = False
-        self._cached_context = ""
+        self._retry = None  # repeats the request that failed because of a missing sign-in
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -183,6 +183,7 @@ class ChatWidget(QWidget):
         self.cancel()
         self.target = target
         self.messages = []
+        self._retry = None
         self._revealed_answer_pending = False
         self._update_title()
         self._render(scroll=True)
@@ -209,6 +210,7 @@ class ChatWidget(QWidget):
     def reset(self) -> None:
         self.cancel()
         self.messages = []
+        self._retry = None
         self._revealed_answer_pending = False
         self._render(scroll=True)
 
@@ -290,6 +292,7 @@ class ChatWidget(QWidget):
         cancel = threading.Event()
         self._start(cancel)
         target_key = self.target.key
+        retry = lambda: self.ask(content, display, kind)  # noqa: E731
 
         def on_text(delta: str) -> None:
             reply.display += delta
@@ -301,6 +304,9 @@ class ChatWidget(QWidget):
                 mw.taskman.run_on_main(lambda: self._finish_reply(reply, text, kind, target_key))
             except Cancelled:
                 mw.taskman.run_on_main(lambda: self._finish_cancel(reply))
+            except NotSignedIn as e:
+                msg = str(e)
+                mw.taskman.run_on_main(lambda: self._finish_error(reply, msg, retry))
             except BackendError as e:
                 msg = str(e)
                 mw.taskman.run_on_main(lambda: self._finish_error(reply, msg))
@@ -312,6 +318,8 @@ class ChatWidget(QWidget):
 
     def _finish_reply(self, reply: ChatMessage, text: str, kind: str, target_key) -> None:
         self._stop()
+        if not self._is_current(reply):
+            return
         reply.pending = False
         visible, new_cards = prompts.extract_new_cards(text or reply.display)
         if new_cards and not visible:
@@ -353,6 +361,8 @@ class ChatWidget(QWidget):
 
     def _finish_cancel(self, reply: ChatMessage) -> None:
         self._stop()
+        if not self._is_current(reply):
+            return
         reply.pending = False
         if reply.display.strip():
             reply.display += "\n\n*(stopped)*"
@@ -372,12 +382,66 @@ class ChatWidget(QWidget):
             if m.role == "assistant":
                 break
 
-    def _finish_error(self, reply: ChatMessage, msg: str) -> None:
+    def _finish_error(self, reply: ChatMessage, msg: str, sign_in_retry=None) -> None:
+        """sign_in_retry is set when the request failed only because Claude Code is signed out."""
         self._stop()
-        if reply in self.messages:
-            self.messages.remove(reply)
+        if not self._is_current(reply):
+            return
+        self.messages.remove(reply)
         self._drop_unanswered()
-        self._add(ChatMessage("error", msg))
+        error = ChatMessage("error", msg)
+        if sign_in_retry is not None:
+            self._retry = sign_in_retry
+            error.actions = [("Sign in", "signin")]
+        self._add(error)
+
+    def _is_current(self, msg: ChatMessage) -> bool:
+        """False if the chat was cleared (new card, New chat) while the request was running."""
+        return any(m is msg for m in self.messages)
+
+    # ------------------------------------------------------------ sign in
+
+    def sign_in(self) -> None:
+        if self._busy:
+            return
+        from .backends.claude_cli import ClaudeCliBackend
+
+        cfg = self._cfg()
+        backend = ClaudeCliBackend(cfg.get("model", ""), cfg.get("claude_path", ""))
+        for m in self.messages:
+            m.actions = [a for a in m.actions if a[1] != "signin"]
+        info = ChatMessage("info", "Finish signing in in your browser… (Stop cancels)", pending=True)
+        self._add(info)
+        cancel = threading.Event()
+        self._start(cancel)
+
+        def work() -> None:
+            error = None
+            try:
+                backend.sign_in(cancel)
+            except Cancelled:
+                error = "Sign-in cancelled."
+            except BackendError as e:
+                error = str(e)
+            except Exception as e:  # noqa: BLE001
+                error = f"Unexpected error: {e!r}"
+            mw.taskman.run_on_main(lambda: self._finish_sign_in(info, error))
+
+        threading.Thread(target=work, daemon=True, name="ask-claude-signin").start()
+
+    def _finish_sign_in(self, info: ChatMessage, error: str | None) -> None:
+        self._stop()
+        if not self._is_current(info):
+            return
+        info.pending = False
+        if error is None:
+            info.display = "You're signed in."
+            if self._retry is not None:
+                info.actions = [("Ask again", "retry")]
+        else:
+            info.role, info.display = "error", error
+            info.actions = [("Sign in", "signin")]
+        self._render(scroll=True)
 
     # ------------------------------------------------------------ improve card
 
@@ -405,6 +469,7 @@ class ChatWidget(QWidget):
         cancel = threading.Event()
         self._start(cancel)
         old_fields = dict(c.fields)
+        retry = lambda: self.improve(user_request, display)  # noqa: E731
 
         def work() -> None:
             try:
@@ -421,6 +486,9 @@ class ChatWidget(QWidget):
                 mw.taskman.run_on_main(lambda: self._finish_improve(reply, result, old_fields))
             except Cancelled:
                 mw.taskman.run_on_main(lambda: self._finish_cancel(reply))
+            except NotSignedIn as e:
+                msg = str(e)
+                mw.taskman.run_on_main(lambda: self._finish_error(reply, msg, retry))
             except (BackendError, prompts.ImprovementParseError) as e:
                 msg = str(e)
                 mw.taskman.run_on_main(lambda: self._finish_error(reply, msg))
@@ -432,6 +500,8 @@ class ChatWidget(QWidget):
 
     def _finish_improve(self, reply: ChatMessage, result: prompts.Improvement, old_fields: dict) -> None:
         self._stop()
+        if not self._is_current(reply):
+            return
         reply.pending = False
         changed = {k: v for k, v in result.fields.items() if v != old_fields.get(k)}
         if not changed:
@@ -475,6 +545,14 @@ class ChatWidget(QWidget):
             if 0 <= idx < len(self.messages):
                 fc = self.messages[idx].display
                 self.improve(prompts.FIX_FROM_FACTCHECK.format(factcheck=fc), display="**Apply fact-check fixes**")
+        elif cmd == "signin":
+            self.sign_in()
+        elif cmd == "retry":
+            retry, self._retry = self._retry, None
+            if retry is not None and not self._busy:
+                for m in self.messages:
+                    m.actions = [a for a in m.actions if a[1] != "retry"]
+                retry()
         elif cmd.startswith("browse:"):
             from .newcards import open_in_browser
 
