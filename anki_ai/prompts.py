@@ -18,7 +18,11 @@ paragraph or a few bullets over long essays, unless they ask for depth.
 - If you are unsure or the card might be wrong, say so plainly.
 - Format with Markdown. Write math in LaTeX using \\( ... \\) for inline and \\[ ... \\] \
 for display math (never $...$).
-- You only see the card's text; images and audio appear as [image: file] / [audio: file] markers.
+- You only see the card's text; images and audio appear as [image: file] / [audio: file] markers.\
+"""
+
+# Only for the chat; the "Improve card" button uses a JSON format instead.
+CHAT_ACTIONS_PROMPT = """
 
 Adding new cards:
 - Only when the user explicitly asks you to add/create/make a new card (in any language), \
@@ -34,7 +38,29 @@ the conversation (not simply a copy of the current card).
 concise answer on the back. Use the same language as the current card. Simple HTML \
 (<b>, <i>, <br>, <ul>) and LaTeX with \\( \\) / \\[ \\] are allowed.
 - Outside the block, say in one short sentence which card you are adding. The app creates \
-the card automatically from the block and hides the block itself.\
+the card automatically from the block and hides the block itself.
+
+Editing the current card:
+- Only when the user explicitly asks you to change the current card (in any language), e.g. \
+"based on this chat, improve the card", "add this fact to the back" or "fix the typo", add \
+exactly one fenced code block with the language tag `anki-edit` in this format (repeat the \
+[[Field: ...]] part for each field you change, and always finish with [[End]]):
+```anki-edit
+[[Field: <exact field name>]]
+<the complete new HTML value of that field>
+[[End]]
+```
+- The value REPLACES the whole field. When adding something, start from the field's latest \
+raw HTML, copy all of it unchanged and insert the addition. Leave out fields that don't change.
+- "This fact", "this example" etc. mean what was discussed most recently. Condense it so it \
+fits a flashcard. "Front" and "back" mean the fields shown on that side of the card, \
+whatever they are called.
+- Keep the card's language, style and formatting (HTML with <br> for line breaks, cloze \
+syntax like {{c1::...}}, LaTeX with \\( \\)). Never remove images or [sound:...] references.
+- If asked to improve the card in general: one clear idea, an unambiguous question, a \
+concise and correct answer.
+- Outside the block, say in one or two short sentences what you are changing. The app hides \
+the block and lets the user review the change before it is saved, so don't say it is done.\
 """
 
 LANGUAGE_HINT = "\nAlways reply in {language}."
@@ -73,8 +99,9 @@ QUICK_ACTIONS: list[QuickAction] = [
 QUICK_ACTIONS_BY_KEY = {a.key: a for a in QUICK_ACTIONS}
 
 
-def system_prompt(language: str = "") -> str:
-    return SYSTEM_PROMPT + (LANGUAGE_HINT.format(language=language) if language.strip() else "")
+def system_prompt(language: str = "", chat: bool = True) -> str:
+    """chat=False leaves out the card-adding/editing formats (for the JSON-based improve flow)."""
+    return SYSTEM_PROMPT + (CHAT_ACTIONS_PROMPT if chat else "") + (LANGUAGE_HINT.format(language=language) if language.strip() else "")
 
 
 def first_user_message(card_text: str, question: str) -> str:
@@ -237,3 +264,42 @@ def extract_new_cards(text: str) -> tuple[str, list[NewCard]]:
     if cut != -1:  # block still streaming in
         visible = visible[:cut]
     return visible.strip(), cards
+
+
+# ---------------------------------------------------------------- edits from the chat
+
+# [[End]] is required so a cut-off reply can never save a cut-off field.
+_EDIT_BLOCK_RE = re.compile(r"```anki-edit[^\n]*\n(.*?)\[\[\s*end\s*\]\]\s*(?:```|\Z)", re.S | re.I)
+_OPEN_EDIT_BLOCK = "```anki-edit"
+_EDIT_FIELD_RE = re.compile(r"^[ \t]*\[\[\s*field\s*:\s*(.+?)\s*\]\][ \t]*$", re.M | re.I)
+
+
+def hide_blocks(text: str) -> str:
+    """The part of a (possibly still streaming) reply that the user should see."""
+    visible = _EDIT_BLOCK_RE.sub("", extract_new_cards(text)[0])
+    return visible.split(_OPEN_EDIT_BLOCK, 1)[0].strip()
+
+
+def extract_edits(text: str, fields: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """New values for the card's fields, and whether an edit was attempted but unusable.
+
+    ``fields`` holds the current values; unchanged and unknown fields are skipped.
+    """
+    names = {n.lower(): n for n in fields}
+    edits: dict[str, str] = {}
+    bad = _OPEN_EDIT_BLOCK in _EDIT_BLOCK_RE.sub("", text)
+    for block in _EDIT_BLOCK_RE.finditer(text):
+        parts = _EDIT_FIELD_RE.split(block.group(1))
+        if len(parts) < 3:
+            bad = True
+        for raw_name, value in zip(parts[1::2], parts[2::2]):
+            name = names.get(raw_name.strip().lower())
+            if name is None:
+                bad = True
+                continue
+            value = value.strip()
+            if "\n" not in fields[name]:
+                value = _lines_to_html(value)
+            if value != fields[name].strip():
+                edits[name] = value
+    return edits, bad

@@ -117,7 +117,48 @@ class NewCards(unittest.TestCase):
         self.assertEqual(cards, [])
 
     def test_system_prompt_mentions_format(self):
-        self.assertIn("```anki-card", prompts.SYSTEM_PROMPT)
+        self.assertIn("```anki-card", prompts.system_prompt())
+        self.assertIn("```anki-edit", prompts.system_prompt())
+        self.assertNotIn("anki-edit", prompts.system_prompt(chat=False))
+
+
+class ChatEdits(unittest.TestCase):
+    fields = {"Front": "Derivative of x^2?", "Back": "2x"}
+
+    def test_edit_one_field_keeps_latex_and_hides_block(self):
+        text = "Adding the example.\n```anki-edit\n[[Field: back]]\n2x<br>e.g. \\(\\frac{d}{dx}3^2\\)\n[[End]]\n```\n"
+        edits, bad = prompts.extract_edits(text, self.fields)
+        self.assertEqual(edits, {"Back": "2x<br>e.g. \\(\\frac{d}{dx}3^2\\)"})
+        self.assertFalse(bad)
+        self.assertEqual(prompts.hide_blocks(text), "Adding the example.")
+
+    def test_several_fields_and_code_fence_inside_value(self):
+        text = "```anki-edit\n[[Field: Front]]\nQ\n[[Field: Back]]\n<pre>```py\nx\n```</pre>\n[[End]]\n```"
+        edits, bad = prompts.extract_edits(text, self.fields)
+        self.assertEqual(edits, {"Front": "Q", "Back": "<pre>```py<br>x<br>```</pre>"})
+        self.assertFalse(bad)
+
+    def test_cut_off_edit_is_never_used(self):
+        text = "Sure.\n```anki-edit\n[[Field: Back]]\n2x, because"
+        self.assertEqual(prompts.extract_edits(text, self.fields), ({}, True))
+        self.assertEqual(prompts.hide_blocks(text), "Sure.")
+
+    def test_unknown_and_unchanged_fields(self):
+        text = "```anki-edit\n[[Field: Nope]]\na\n[[Field: Back]]\n2x\n[[End]]\n```"
+        self.assertEqual(prompts.extract_edits(text, self.fields), ({}, True))
+
+    def test_plain_lines_become_breaks(self):
+        text = "```anki-edit\n[[Field: Back]]\n2x\nmore\n[[End]]\n```"
+        self.assertEqual(prompts.extract_edits(text, self.fields)[0], {"Back": "2x<br>more"})
+
+    def test_edit_and_new_card_together(self):
+        text = "Both.\n```anki-card\nFront: A\nBack: B\n```\n```anki-edit\n[[Field: Back]]\n3\n[[End]]\n```"
+        self.assertEqual(len(prompts.extract_new_cards(text)[1]), 1)
+        self.assertEqual(prompts.extract_edits(text, self.fields), ({"Back": "3"}, False))
+        self.assertEqual(prompts.hide_blocks(text), "Both.")
+
+    def test_ordinary_reply(self):
+        self.assertEqual(prompts.extract_edits("Just text", self.fields), ({}, False))
 
 
 class CliStream(unittest.TestCase):

@@ -7,6 +7,7 @@ Chat with Claude about the flashcard in front of you, and let it improve or fact
 - Side panel with streaming answers (Markdown + MathJax). The conversation resets for each new card.
 - Quick actions: **Explain intuitively**, **Give example**, **Improve card**, **Fact-check**. Text typed in the input box is passed along as extra instructions.
 - **Improve card** / **Apply fix** (after a fact-check) open a diff dialog. You pick which fields to change, and Edit → Undo reverts it.
+- **Edit the card from the chat:** write e.g. *"Based on this chat, improve the card"* or *"Add this example to the back of the card"*. The same diff dialog opens, so nothing is saved until you apply it.
 - **Add cards from the chat:** ask e.g. *"add a card about this"* and Claude creates a new Basic card in the same deck as the current card, based on the latest topic. New cards are tagged `ask-claude`, there's a *Show in browser* link, and Edit → Undo removes them.
 - **✦ Ask Claude** button in the editor (Browser / Add / Edit) for notes outside review.
 - Claude is told not to reveal the answer while you're still on the question side (configurable).

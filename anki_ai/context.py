@@ -52,6 +52,9 @@ class CardContext:
     def field_names(self) -> list[str]:
         return list(self.fields.keys())
 
+    def render_fields(self) -> str:
+        return "\n".join(f"[{n}]\n{v if v.strip() else '(empty)'}" for n, v in self.fields.items())
+
     def render(self, reveal_answer: bool = True) -> str:
         """Text block describing the card, included in the first user turn."""
         hide = self.side == "question" and not reveal_answer
@@ -70,8 +73,7 @@ class CardContext:
         if self.answer and not hide:
             lines.append("\n--- Card back (as shown) ---\n" + html_to_text(self.answer))
         lines.append("\n--- Note fields (raw HTML, the source of truth for edits) ---")
-        for name, value in self.fields.items():
-            lines.append(f"[{name}]\n{value if value.strip() else '(empty)'}")
+        lines.append(self.render_fields())
         if hide:
             lines.append(
                 "\n(The back of the card is hidden from you on purpose because the user "

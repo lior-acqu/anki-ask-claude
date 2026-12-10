@@ -73,6 +73,7 @@ class ChatMessage:
     pending: bool = False
     actions: list[tuple[str, str]] = field(default_factory=list)  # (label, command)
     payload: dict = field(default_factory=dict)
+    fields_seen: dict = field(default_factory=dict)  # user messages: field values Claude knows by then
 
 
 class InputBox(QPlainTextEdit):
@@ -234,7 +235,19 @@ class ChatWidget(QWidget):
                 + ")\n\n"
                 + new_user_text
             )
-        if not convo:
+        if convo:
+            # The card may have been edited since Claude last saw it; edits replace whole
+            # fields, so working from old values would undo those changes.
+            c = self.target.context()
+            seen = next((m.fields_seen for m in reversed(convo) if m.role == "user"), {})
+            if c.fields != seen:
+                new_user_text = (
+                    "(The card was edited in the meantime. Its fields now contain, as raw HTML:\n"
+                    + c.render_fields()
+                    + ")\n\n"
+                    + new_user_text
+                )
+        else:
             card_text = self.target.context().render(cfg.get("reveal_answer_on_question_side", False))
             return [{"role": "user", "content": prompts.first_user_message(card_text, new_user_text)}]
         out = [{"role": m.role, "content": m.content} for m in convo]
@@ -281,7 +294,9 @@ class ChatWidget(QWidget):
             return
         messages = self._api_messages(content)
         # Store the full first-turn content (with card) so later turns keep the context.
-        user_msg = ChatMessage("user", display, content=messages[-1]["content"])
+        user_msg = ChatMessage(
+            "user", display, content=messages[-1]["content"], fields_seen=dict(self.target.context().fields)
+        )
         self._revealed_answer_pending = False
         self.messages.append(user_msg)
         reply = ChatMessage("assistant", "", pending=True)
@@ -321,17 +336,41 @@ class ChatWidget(QWidget):
         if not self._is_current(reply):
             return
         reply.pending = False
-        visible, new_cards = prompts.extract_new_cards(text or reply.display)
-        if new_cards and not visible:
+        full = text or reply.display
+        _, new_cards = prompts.extract_new_cards(full)
+        old_fields = dict(self.target.context().fields)
+        edits, bad_edit = prompts.extract_edits(full, old_fields)
+        visible = prompts.hide_blocks(full)
+        if not visible and new_cards:
             visible = "Adding a new card."
+        elif not visible and edits:
+            visible = f"Suggested changes to **{', '.join(edits)}**."
         reply.display = visible
         reply.content = visible
         if new_cards:
             self._add_new_cards(reply, new_cards, target_key)
-        if kind == "factcheck" and prompts.factcheck_found_issues(reply.display):
+        if edits:
+            self._set_suggestion(reply, old_fields, edits, visible)
+        if bad_edit:
+            self.messages.append(
+                ChatMessage("error", "Part of the suggested change couldn't be read, so it was left out. Please ask again.")
+            )
+        if kind == "factcheck" and not edits and prompts.factcheck_found_issues(reply.display):
             reply.actions.append(("Apply fix", f"fix:{self.messages.index(reply)}"))
         self._render()
         self.web.eval("aiTypeset();")
+        if edits:
+            self._open_review(reply)
+
+    def _set_suggestion(self, reply: ChatMessage, old: dict, new: dict, rationale: str) -> None:
+        """Attach suggested field changes to a reply, for the review dialog and for later questions."""
+        reply.content = (
+            reply.display
+            + "\n\n(Proposed new values; the user reviews them before they are saved)\n"
+            + json.dumps(new, ensure_ascii=False)
+        )
+        reply.payload = {"old": old, "new": new, "rationale": rationale}
+        reply.actions.append(("Review & apply…", f"review:{self.messages.index(reply)}"))
 
     def _add_new_cards(self, reply: ChatMessage, new_cards: list, target_key) -> None:
         from . import newcards
@@ -458,13 +497,13 @@ class ChatWidget(QWidget):
         request = prompts.improve_request(names, user_request)
         messages = self._api_messages(request)
         label = display or ("**Improve card**" + (f" — {user_request}" if user_request else ""))
-        self.messages.append(ChatMessage("user", label, content=messages[-1]["content"]))
+        self.messages.append(ChatMessage("user", label, content=messages[-1]["content"], fields_seen=dict(c.fields)))
         reply = ChatMessage("assistant", "Working on suggestions…", pending=True)
         self.messages.append(reply)
         self._revealed_answer_pending = False
         self._render(scroll=True)
 
-        system = prompts.system_prompt(self._cfg().get("reply_language", ""))
+        system = prompts.system_prompt(self._cfg().get("reply_language", ""), chat=False)
         schema = prompts.improve_schema(names)
         cancel = threading.Event()
         self._start(cancel)
@@ -512,9 +551,7 @@ class ChatWidget(QWidget):
         reply.display = (
             f"Suggested changes to **{', '.join(changed)}**.\n\n{result.rationale}".strip()
         )
-        reply.content = reply.display + "\n\nProposed new values:\n" + json.dumps(changed, ensure_ascii=False)
-        reply.payload = {"old": old_fields, "new": changed, "rationale": result.rationale}
-        reply.actions = [("Review & apply…", f"review:{self.messages.index(reply)}")]
+        self._set_suggestion(reply, old_fields, changed, result.rationale)
         self._render()
         self._open_review(reply)
 
@@ -605,7 +642,7 @@ class ChatWidget(QWidget):
         else:
             parts = []
             for i, m in enumerate(self.messages):
-                shown = prompts.extract_new_cards(m.display)[0] if m.role == "assistant" else m.display
+                shown = prompts.hide_blocks(m.display) if m.role == "assistant" else m.display
                 inner = markdown_to_html(shown) if shown else ""
                 cls = f"msg {m.role}" + (" pending" if m.pending else "")
                 if m.actions:
