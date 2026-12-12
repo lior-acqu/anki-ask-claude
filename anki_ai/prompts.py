@@ -11,15 +11,23 @@ You are a study companion built into Anki, the spaced-repetition flashcard app. 
 The user is reviewing or editing a flashcard and asks you questions about the card \
 or its topic, or wants help improving the card.
 
-How to answer:
-- Be concise and direct; the user is in the middle of a study session. Prefer a short \
-paragraph or a few bullets over long essays, unless they ask for depth.
+Ground rules:
 - Ground your answer in the card, but bring in accurate background knowledge freely.
 - If you are unsure or the card might be wrong, say so plainly.
 - Format with Markdown. Write math in LaTeX using \\( ... \\) for inline and \\[ ... \\] \
 for display math (never $...$).
 - You only see the card's text; images and audio appear as [image: file] / [audio: file] markers.\
 """
+
+# The user's own answer style, editable in the add-on ("✎ Prompt" button). Empty = this default.
+DEFAULT_STYLE = """\
+- Be concise: I'm in the middle of a study session. Usually under 100 words; go into more \
+depth or add formal details only when I ask.
+- Explain intuitively, in plain language, before any formal details.
+- Use bullet points and give a concrete example where it helps.\
+"""
+
+STYLE_HEADER = "\n\nHow to answer (the user's own instructions; follow them):\n"
 
 # Only for the chat; the "Improve card" button uses a JSON format instead.
 CHAT_ACTIONS_PROMPT = """
@@ -99,9 +107,17 @@ QUICK_ACTIONS: list[QuickAction] = [
 QUICK_ACTIONS_BY_KEY = {a.key: a for a in QUICK_ACTIONS}
 
 
-def system_prompt(language: str = "", chat: bool = True) -> str:
-    """chat=False leaves out the card-adding/editing formats (for the JSON-based improve flow)."""
-    return SYSTEM_PROMPT + (CHAT_ACTIONS_PROMPT if chat else "") + (LANGUAGE_HINT.format(language=language) if language.strip() else "")
+def style_or_default(style: str | None) -> str:
+    return style.strip() if style and style.strip() else DEFAULT_STYLE
+
+
+def system_prompt(language: str = "", chat: bool = True, style: str | None = None) -> str:
+    """chat=False is for the JSON-based improve flow: no answer style, no card-adding/editing formats.
+
+    The answer style comes before the fixed formats so those always take precedence.
+    """
+    chat_part = STYLE_HEADER + style_or_default(style) + CHAT_ACTIONS_PROMPT if chat else ""
+    return SYSTEM_PROMPT + chat_part + (LANGUAGE_HINT.format(language=language) if language.strip() else "")
 
 
 def first_user_message(card_text: str, question: str) -> str:

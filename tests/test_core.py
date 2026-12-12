@@ -122,6 +122,24 @@ class NewCards(unittest.TestCase):
         self.assertNotIn("anki-edit", prompts.system_prompt(chat=False))
 
 
+class SystemPromptStyle(unittest.TestCase):
+    def test_default_style_when_empty(self):
+        for empty in ("", "   ", None):
+            self.assertIn(prompts.DEFAULT_STYLE, prompts.system_prompt(style=empty))
+
+    def test_custom_style_replaces_default_and_fixed_rules_stay(self):
+        p = prompts.system_prompt(style="Answer like a pirate.", language="German")
+        self.assertIn("Answer like a pirate.", p)
+        self.assertNotIn(prompts.DEFAULT_STYLE, p)
+        for fixed in ("LaTeX", "```anki-card", "```anki-edit", "Always reply in German."):
+            self.assertIn(fixed, p)
+        # The user's style comes before the card formats, which must win on conflicts.
+        self.assertLess(p.index("pirate"), p.index("```anki-edit"))
+
+    def test_improve_flow_has_no_style(self):
+        self.assertNotIn("pirate", prompts.system_prompt(chat=False, style="Answer like a pirate."))
+
+
 class ChatEdits(unittest.TestCase):
     fields = {"Front": "Derivative of x^2?", "Back": "2x"}
 

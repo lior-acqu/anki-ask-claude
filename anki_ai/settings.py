@@ -100,6 +100,9 @@ class SettingsDialog(QDialog):
         self.test_btn = QPushButton("Test connection")
         self.test_btn.clicked.connect(self._test)
         row.addWidget(self.test_btn)
+        prompt_btn = QPushButton("Edit system prompt…")
+        prompt_btn.clicked.connect(self._edit_prompt)
+        row.addWidget(prompt_btn)
         row.addStretch()
         layout.addLayout(row)
 
@@ -160,6 +163,11 @@ class SettingsDialog(QDialog):
         self.test_btn.setEnabled(True)
         self.test_btn.setText("Test connection")
         (showInfo if ok else showWarning)(result, parent=self)
+
+    def _edit_prompt(self) -> None:
+        from .prompt_editor import open_prompt_editor
+
+        open_prompt_editor(self)
 
     def _save(self) -> None:
         self._store_key()

@@ -5,6 +5,7 @@ Chat with Claude about the flashcard in front of you, and let it improve or fact
 ## Features
 - **✦ Ask Claude** button in the reviewer's bottom bar (next to *Edit*), a floating button on the card, **Tools → Ask Claude**, and a shortcut (default `Ctrl/Cmd+Shift+A`).
 - Side panel with streaming answers (Markdown + MathJax). The conversation resets for each new card.
+- **Your own system prompt:** the **✎ Prompt** button in the panel (or *Edit system prompt…* in the settings) opens a page where you set how Claude answers. The default is: be concise, explain intuitively, use bullet points and examples.
 - Quick actions: **Explain intuitively**, **Give example**, **Improve card**, **Fact-check**. Text typed in the input box is passed along as extra instructions.
 - **Improve card** / **Apply fix** (after a fact-check) open a diff dialog. You pick which fields to change, and Edit → Undo reverts it.
 - **Edit the card from the chat:** write e.g. *"Based on this chat, improve the card"* or *"Add this example to the back of the card"*. The same diff dialog opens, so nothing is saved until you apply it.

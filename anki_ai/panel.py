@@ -123,6 +123,10 @@ class ChatWidget(QWidget):
         self.new_btn.setToolTip("Clear the conversation for this card")
         self.new_btn.clicked.connect(self.reset)
         header.addWidget(self.new_btn)
+        self.prompt_btn = QPushButton("✎ Prompt")
+        self.prompt_btn.setToolTip("Edit the instructions Claude follows when answering")
+        self.prompt_btn.clicked.connect(self._open_prompt_editor)
+        header.addWidget(self.prompt_btn)
         self.settings_btn = QPushButton("⚙")
         self.settings_btn.setToolTip("Ask Claude settings")
         self.settings_btn.setFixedWidth(32)
@@ -303,7 +307,8 @@ class ChatWidget(QWidget):
         self.messages.append(reply)
         self._render(scroll=True)
 
-        system = prompts.system_prompt(self._cfg().get("reply_language", ""))
+        cfg = self._cfg()
+        system = prompts.system_prompt(cfg.get("reply_language", ""), style=cfg.get("system_prompt", ""))
         cancel = threading.Event()
         self._start(cancel)
         target_key = self.target.key
@@ -656,6 +661,12 @@ class ChatWidget(QWidget):
         self.web.eval(f"aiSet({json.dumps(body)}, {'true' if scroll else 'false'});")
         if not any(m.pending for m in self.messages):
             self.web.eval("aiTypeset();")
+
+    def _open_prompt_editor(self) -> None:
+        from .prompt_editor import open_prompt_editor
+
+        if open_prompt_editor(self.window()):
+            self._add(ChatMessage("info", "New instructions saved. They apply from your next message."))
 
     def _open_settings(self) -> None:
         from .settings import open_settings

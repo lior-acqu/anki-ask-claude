@@ -7,5 +7,6 @@ Settings are easier to change via **Tools → Ask Claude Settings…**, but you 
 - `shortcut`: keyboard shortcut that toggles the panel.
 - `reveal_answer_on_question_side`: if `false`, Claude is told not to give away the answer while you're still on the question side.
 - `show_in_card_buttons`: show the floating "Ask Claude" button and quick actions on the card.
+- `system_prompt`: your own instructions for how Claude answers (style, length, format). Empty = the built-in default. Easier to edit with the "✎ Prompt" button in the panel.
 - `reply_language`: e.g. `"German"`. Empty = same language as your question.
 - `panel_width`: initial width of the side panel in pixels.
