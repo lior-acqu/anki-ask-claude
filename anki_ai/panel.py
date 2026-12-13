@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import threading
@@ -46,6 +47,8 @@ body { margin: 0; padding: 10px 10px 30px; font-size: 14px; line-height: 1.45; }
 .actions a { display: inline-block; margin-right: 8px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
   background: rgba(80,140,255,.22); color: inherit; text-decoration: none; font-size: 13px; }
 .empty { color: gray; text-align: center; margin-top: 40px; }
+.diagram { margin: 8px 0 2px; }
+.diagram img { max-width: 100%; height: auto; background: #fff; border-radius: 6px; }
 """
 
 CHAT_JS = """
@@ -109,6 +112,7 @@ class ChatWidget(QWidget):
         self._dirty = False
         self._revealed_answer_pending = False
         self._retry = None  # repeats the request that failed because of a missing sign-in
+        self._diagrams: dict[str, str] = {}  # file name → SVG, written to media only when used
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -189,6 +193,7 @@ class ChatWidget(QWidget):
         self.target = target
         self.messages = []
         self._retry = None
+        self._diagrams = {}
         self._revealed_answer_pending = False
         self._update_title()
         self._render(scroll=True)
@@ -216,6 +221,7 @@ class ChatWidget(QWidget):
         self.cancel()
         self.messages = []
         self._retry = None
+        self._diagrams = {}
         self._revealed_answer_pending = False
         self._render(scroll=True)
 
@@ -342,6 +348,7 @@ class ChatWidget(QWidget):
             return
         reply.pending = False
         full = text or reply.display
+        diagrams, diagram_problems = prompts.extract_diagrams(full)
         _, new_cards = prompts.extract_new_cards(full)
         old_fields = dict(self.target.context().fields)
         edits, bad_edit = prompts.extract_edits(full, old_fields)
@@ -352,6 +359,10 @@ class ChatWidget(QWidget):
             visible = f"Suggested changes to **{', '.join(edits)}**."
         reply.display = visible
         reply.content = visible
+        if diagrams:
+            self._attach_diagrams(reply, diagrams)
+        for problem in diagram_problems:
+            self.messages.append(ChatMessage("error", f"A drawing couldn't be shown ({problem}). Please ask again."))
         if new_cards:
             self._add_new_cards(reply, new_cards, target_key)
         if edits:
@@ -367,6 +378,42 @@ class ChatWidget(QWidget):
         if edits:
             self._open_review(reply)
 
+    def _attach_diagrams(self, reply: ChatMessage, diagrams: list) -> None:
+        reply.payload["diagrams"] = {d.filename: d.svg for d in diagrams}  # this reply's own versions
+        for d in diagrams:
+            self._diagrams[d.filename] = d.svg  # a redrawn diagram with the same name replaces the old one
+            label = f" ({d.filename[len('claude-'):-len('.svg')]})" if len(diagrams) > 1 else ""
+            reply.actions += [
+                (f"Add to front{label}", f"diagram:front:{d.filename}"),
+                (f"Add to back{label}", f"diagram:back:{d.filename}"),
+            ]
+            # Keep the source in the conversation so Claude can change or reuse the drawing.
+            reply.content += (
+                f"\n\n```anki-svg name={d.filename[len('claude-'):-len('.svg')]}\n{d.svg}\n```\n"
+                f'(Shown to the user. On cards: <img src="{d.filename}">)'
+            )
+
+    def _add_diagram(self, side: str, filename: str) -> None:
+        if self.target is None or filename not in self._diagrams or self._busy:
+            return
+        fields = self.target.context().fields
+        names = list(fields)
+        name = names[0] if side == "front" or len(names) < 2 else names[1]
+        old = fields[name]
+        new = old + ("<br>" if old.strip() else "") + f'<img src="{filename}">'
+        self._review_and_apply({name: new}, f"Add the drawing to the {side} of the card ({name}).")
+
+    def _materialize(self, value: str) -> str:
+        """Write drawings referenced in a field value to Anki's media folder; fix renamed files."""
+        from aqt import mw as anki_mw
+
+        for filename, svg in self._diagrams.items():
+            if filename in value:
+                actual = anki_mw.col.media.write_data(filename, svg.encode("utf-8"))
+                if actual != filename:  # a different file with that name already existed
+                    value = value.replace(filename, actual)
+        return value
+
     def _set_suggestion(self, reply: ChatMessage, old: dict, new: dict, rationale: str) -> None:
         """Attach suggested field changes to a reply, for the review dialog and for later questions."""
         reply.content = (
@@ -375,7 +422,7 @@ class ChatWidget(QWidget):
             + json.dumps(new, ensure_ascii=False)
         )
         reply.payload = {"old": old, "new": new, "rationale": rationale}
-        reply.actions.append(("Review & apply…", f"review:{self.messages.index(reply)}"))
+        reply.actions.insert(0, ("Review & apply…", f"review:{self.messages.index(reply)}"))
 
     def _add_new_cards(self, reply: ChatMessage, new_cards: list, target_key) -> None:
         from . import newcards
@@ -399,6 +446,8 @@ class ChatWidget(QWidget):
             self._render(scroll=True)
 
         try:
+            for c in new_cards:
+                c.front, c.back = self._materialize(c.front), self._materialize(c.back)
             newcards.add_cards(self.window(), deck_id, new_cards, done)
         except Exception as e:  # noqa: BLE001
             info.role, info.display = "error", f"Couldn't add the card: {e}"
@@ -561,23 +610,33 @@ class ChatWidget(QWidget):
         self._open_review(reply)
 
     def _open_review(self, msg: ChatMessage) -> None:
+        if self.target is None or "new" not in msg.payload:
+            return
+        if self._review_and_apply(msg.payload["new"], msg.payload["rationale"]):
+            cmd = f"review:{self.messages.index(msg)}"
+            msg.actions = [("Review again…", c) if c == cmd else (label, c) for label, c in msg.actions]
+            self._render(scroll=True)
+
+    def _review_and_apply(self, new_fields: dict, rationale: str) -> bool:
+        """Shows the diff dialog and saves the fields the user selects. Returns True if saved."""
         from .improve import ImproveDialog
 
-        if self.target is None or not msg.payload:
-            return
         current = self.target.context().fields
-        dlg = ImproveDialog(self.window(), current, msg.payload["new"], msg.payload["rationale"])
-        if dlg.exec():
-            selected = dlg.selected()
-            if selected:
-                try:
-                    self.target.apply(self.window(), selected)
-                except Exception as e:  # noqa: BLE001
-                    showWarning(f"Couldn't update the note: {e}", parent=self.window())
-                    return
-                msg.actions = [("Review again…", f"review:{self.messages.index(msg)}")]
-                self.messages.append(ChatMessage("info", f"Applied changes to {', '.join(selected)}. (Edit → Undo reverts.)"))
-                self._render(scroll=True)
+        dlg = ImproveDialog(self.window(), current, new_fields, rationale)
+        if not dlg.exec():
+            return False
+        selected = dlg.selected()
+        if not selected:
+            return False
+        try:
+            selected = {name: self._materialize(value) for name, value in selected.items()}
+            self.target.apply(self.window(), selected)
+        except Exception as e:  # noqa: BLE001
+            showWarning(f"Couldn't update the note: {e}", parent=self.window())
+            return False
+        self.messages.append(ChatMessage("info", f"Applied changes to {', '.join(selected)}. (Edit → Undo reverts.)"))
+        self._render(scroll=True)
+        return True
 
     # ------------------------------------------------------------ bridge / busy state
 
@@ -587,6 +646,9 @@ class ChatWidget(QWidget):
             if 0 <= idx < len(self.messages):
                 fc = self.messages[idx].display
                 self.improve(prompts.FIX_FROM_FACTCHECK.format(factcheck=fc), display="**Apply fact-check fixes**")
+        elif cmd.startswith("diagram:"):
+            _, side, filename = cmd.split(":", 2)
+            self._add_diagram(side, filename)
         elif cmd == "signin":
             self.sign_in()
         elif cmd == "retry":
@@ -649,6 +711,10 @@ class ChatWidget(QWidget):
             for i, m in enumerate(self.messages):
                 shown = prompts.hide_blocks(m.display) if m.role == "assistant" else m.display
                 inner = markdown_to_html(shown) if shown else ""
+                for filename, svg in m.payload.get("diagrams", {}).items():
+                    if svg:  # shown as an image, so nothing in the SVG can run
+                        data = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+                        inner += f'<div class="diagram"><img alt="{html.escape(filename)}" src="data:image/svg+xml;base64,{data}"></div>'
                 cls = f"msg {m.role}" + (" pending" if m.pending else "")
                 if m.actions:
                     links = "".join(

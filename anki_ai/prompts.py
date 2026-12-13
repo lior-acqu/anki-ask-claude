@@ -68,7 +68,27 @@ syntax like {{c1::...}}, LaTeX with \\( \\)). Never remove images or [sound:...]
 - If asked to improve the card in general: one clear idea, an unambiguous question, a \
 concise and correct answer.
 - Outside the block, say in one or two short sentences what you are changing. The app hides \
-the block and lets the user review the change before it is saved, so don't say it is done.\
+the block and lets the user review the change before it is saved, so don't say it is done.
+
+Diagrams and graphs:
+- You can draw diagrams, graphs, plots, sketches and other visual examples as SVG. Do this \
+when the user asks for something visual, or when a picture would clearly explain better \
+than words, but not for every answer.
+- Put each drawing in its own fenced code block with the language tag `anki-svg` and a \
+short English file name made of lowercase words and hyphens:
+```anki-svg name=median-vs-mean
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 250" width="400" height="250">...</svg>
+```
+- The SVG must be self-contained, valid XML: a viewBox, width at most 500, a white background \
+rectangle (cards may be shown in dark mode), dark strokes and text, readable font sizes \
+(at least 13), and no scripts, external images or fonts. Text can't render LaTeX, so write \
+math with Unicode (x², √, π, ≤, Σ, subscripts like x₁).
+- Work out coordinates carefully so that plotted values, axes, labels and arrows are correct \
+and nothing overlaps or is cut off. Label axes and important parts.
+- The app shows the drawing in the chat with buttons to add it to the card. Its file name in \
+cards is claude-<name>.svg. If the user asks to put a drawing on the current card or a new \
+card, use an anki-edit or anki-card block containing <img src="claude-<name>.svg"> (a \
+drawing from earlier in the chat is referenced the same way).\
 """
 
 LANGUAGE_HINT = "\nAlways reply in {language}."
@@ -291,9 +311,16 @@ _EDIT_FIELD_RE = re.compile(r"^[ \t]*\[\[\s*field\s*:\s*(.+?)\s*\]\][ \t]*$", re
 
 
 def hide_blocks(text: str) -> str:
-    """The part of a (possibly still streaming) reply that the user should see."""
+    """The part of a (possibly still streaming) reply that the user should see.
+
+    A drawing still being written shows as "*Drawing…*"; finished ones are shown by the panel.
+    """
     visible = _EDIT_BLOCK_RE.sub("", extract_new_cards(text)[0])
-    return visible.split(_OPEN_EDIT_BLOCK, 1)[0].strip()
+    visible = visible.split(_OPEN_EDIT_BLOCK, 1)[0]
+    visible = _SVG_BLOCK_RE.sub("", visible)
+    drawing = _OPEN_SVG_BLOCK in visible
+    visible = visible.split(_OPEN_SVG_BLOCK, 1)[0].strip()
+    return (visible + "\n\n*Drawing…*").strip() if drawing else visible
 
 
 def extract_edits(text: str, fields: dict[str, str]) -> tuple[dict[str, str], bool]:
@@ -319,3 +346,70 @@ def extract_edits(text: str, fields: dict[str, str]) -> tuple[dict[str, str], bo
             if value != fields[name].strip():
                 edits[name] = value
     return edits, bad
+
+
+# ---------------------------------------------------------------- diagrams (SVG)
+
+_SVG_BLOCK_RE = re.compile(r"```anki-svg([^\n]*)\n(.*?)\n?```", re.S)
+_OPEN_SVG_BLOCK = "```anki-svg"
+_NAME_RE = re.compile(r"name\s*=\s*[\"']?([^\"'\s]+)", re.I)
+_SCRIPT_RE = re.compile(r"<\s*(script|foreignObject)\b.*?<\s*/\s*\1\s*>", re.S | re.I)
+_HANDLER_RE = re.compile(r"\s+on\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+_EXTERNAL_RE = re.compile(r"""(?:xlink:)?href\s*=\s*["'](?!#)[^"']*["']""", re.I)
+MAX_SVG_BYTES = 300_000
+
+
+@dataclass
+class Diagram:
+    filename: str  # claude-<name>.svg
+    svg: str
+
+
+class DiagramError(ValueError):
+    pass
+
+
+def diagram_filename(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:50] or "diagram"
+    return f"claude-{slug}.svg"
+
+
+def clean_svg(svg: str) -> str:
+    """Validate the drawing and strip anything active or external. Raises DiagramError."""
+    import xml.etree.ElementTree as ET
+
+    svg = svg.strip()
+    start = svg.find("<svg")
+    end = svg.rfind("</svg>")
+    if start == -1 or end == -1 or len(svg) > MAX_SVG_BYTES:
+        raise DiagramError("not a complete SVG drawing")
+    svg = svg[start : end + len("</svg>")]
+    svg = _SCRIPT_RE.sub("", svg)
+    svg = _HANDLER_RE.sub("", svg)
+    svg = _EXTERNAL_RE.sub("", svg)
+    if "xmlns=" not in svg[:300]:
+        svg = svg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"', 1)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError as e:
+        raise DiagramError(f"the SVG isn't valid ({e})") from e
+    if not root.tag.endswith("svg"):
+        raise DiagramError("not an SVG drawing")
+    return svg
+
+
+def extract_diagrams(text: str) -> tuple[list[Diagram], list[str]]:
+    """Finished drawings in a reply, plus a problem description for each unusable one."""
+    diagrams: list[Diagram] = []
+    problems: list[str] = []
+    for m in _SVG_BLOCK_RE.finditer(text):
+        name_match = _NAME_RE.search(m.group(1))
+        name = diagram_filename(name_match.group(1) if name_match else f"diagram-{len(diagrams) + 1}")
+        try:
+            diagrams.append(Diagram(name, clean_svg(m.group(2))))
+        except DiagramError as e:
+            problems.append(f"{name}: {e}")
+    rest = _SVG_BLOCK_RE.sub("", text)
+    if _OPEN_SVG_BLOCK in rest:
+        problems.append("a drawing was cut off before it was finished")
+    return diagrams, problems

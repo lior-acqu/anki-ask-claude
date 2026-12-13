@@ -122,6 +122,51 @@ class NewCards(unittest.TestCase):
         self.assertNotIn("anki-edit", prompts.system_prompt(chat=False))
 
 
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" width="100" height="50"><rect width="100" height="50" fill="white"/><text x="5" y="20">x²</text></svg>'
+
+
+class Diagrams(unittest.TestCase):
+    def test_extract_names_and_hide(self):
+        text = f"Here is the graph.\n```anki-svg name=Median vs Mean!\n{SVG}\n```\nDone."
+        diagrams, problems = prompts.extract_diagrams(text)
+        self.assertEqual(problems, [])
+        self.assertEqual(diagrams[0].filename, "claude-median.svg")
+        self.assertEqual(diagrams[0].svg, SVG)
+        self.assertEqual(prompts.hide_blocks(text), "Here is the graph.\n\nDone.")
+
+    def test_slug_and_default_name(self):
+        self.assertEqual(prompts.diagram_filename("Median vs Mean!"), "claude-median-vs-mean.svg")
+        diagrams, _ = prompts.extract_diagrams(f"```anki-svg\n{SVG}\n```")
+        self.assertEqual(diagrams[0].filename, "claude-diagram-1.svg")
+
+    def test_streaming_shows_drawing_placeholder(self):
+        self.assertEqual(prompts.hide_blocks("Sure.\n```anki-svg name=a\n<svg viewBox"), "Sure.\n\n*Drawing…*")
+        self.assertEqual(prompts.extract_diagrams("```anki-svg name=a\n<svg")[1], ["a drawing was cut off before it was finished"])
+
+    def test_scripts_handlers_and_external_links_removed(self):
+        bad = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="alert(1)">'
+               '<script>alert(2)</script><foreignObject><div>x</div></foreignObject>'
+               '<image href="https://evil.example/x.png"/><a href="#ok"><rect onclick="x()" width="1" height="1"/></a></svg>')
+        clean = prompts.clean_svg(bad)
+        for gone in ("onload", "script", "alert", "foreignObject", "evil", "onclick"):
+            self.assertNotIn(gone, clean)
+        self.assertIn('href="#ok"', clean)
+
+    def test_invalid_svg_reported(self):
+        diagrams, problems = prompts.extract_diagrams("```anki-svg name=x\n<svg><g></svg>\n```")
+        self.assertEqual(diagrams, [])
+        self.assertIn("claude-x.svg", problems[0])
+        with self.assertRaises(prompts.DiagramError):
+            prompts.clean_svg("no drawing")
+
+    def test_missing_namespace_added(self):
+        self.assertIn('xmlns="http://www.w3.org/2000/svg"', prompts.clean_svg('<svg viewBox="0 0 1 1"></svg>'))
+
+    def test_prompt_explains_format(self):
+        self.assertIn("```anki-svg", prompts.system_prompt())
+        self.assertNotIn("anki-svg", prompts.system_prompt(chat=False))
+
+
 class SystemPromptStyle(unittest.TestCase):
     def test_default_style_when_empty(self):
         for empty in ("", "   ", None):

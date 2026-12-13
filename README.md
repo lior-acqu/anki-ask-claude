@@ -9,6 +9,7 @@ Chat with Claude about the flashcard in front of you, and let it improve or fact
 - Quick actions: **Explain intuitively**, **Give example**, **Improve card**, **Fact-check**. Text typed in the input box is passed along as extra instructions.
 - **Improve card** / **Apply fix** (after a fact-check) open a diff dialog. You pick which fields to change, and Edit → Undo reverts it.
 - **Edit the card from the chat:** write e.g. *"Based on this chat, improve the card"* or *"Add this example to the back of the card"*. The same diff dialog opens, so nothing is saved until you apply it.
+- **Diagrams and graphs:** ask e.g. *"draw a graph of …"* or *"sketch how … works"*. Claude draws it as an SVG image, shown in the chat with **Add to front** / **Add to back** buttons, or you can write *"add this graph to the back"* / *"make a new card with this diagram"*. The image file (`claude-<name>.svg`) is saved in Anki's media folder only when you use it, so it syncs like any other image. Claude can't make photos or paintings.
 - **Add cards from the chat:** ask e.g. *"add a card about this"* and Claude creates a new Basic card in the same deck as the current card, based on the latest topic. New cards are tagged `ask-claude`, there's a *Show in browser* link, and Edit → Undo removes them.
 - **✦ Ask Claude** button in the editor (Browser / Add / Edit) for notes outside review.
 - Claude is told not to reveal the answer while you're still on the question side (configurable).
