@@ -167,6 +167,31 @@ class Diagrams(unittest.TestCase):
         self.assertNotIn("anki-svg", prompts.system_prompt(chat=False))
 
 
+class ReviewDiff(unittest.TestCase):
+    def diff(self, old, new, images=None):
+        from anki_ai.improve import word_diff_html
+        return word_diff_html(old, new, images)
+
+    def test_formula_is_one_token(self):
+        old = r"Kausalität \(x_1(t)=x_2(t)\) gilt in der Formulierung"
+        new = r"Kausalität \(x_1(t)=x_2(t)\) gilt hier"
+        out = self.diff(old, new)
+        self.assertIn(r'<span class="math">\(x_1(t)=x_2(t)\)</span>', out)  # unchanged and whole
+        self.assertIn('<span class="del">in der Formulierung</span>', out)
+        self.assertIn('<span class="ins">hier</span>', out)
+
+    def test_changed_formula_replaced_whole(self):
+        out = self.diff(r"\(a<b\)", r"\(a\le b\)")
+        self.assertIn(r'<span class="del"><span class="math">\(a&lt;b\)</span></span>', out)
+        self.assertIn(r'<span class="ins"><span class="math">\(a\le b\)</span></span>', out)
+
+    def test_display_math_and_images(self):
+        out = self.diff("x", 'x<br>\\[E=mc^2\\]<br><img src="claude-g.svg">', {"claude-g.svg": "<svg/>"})
+        self.assertIn(r'<span class="math">\[E=mc^2\]</span>', out)
+        self.assertIn('src="data:image/svg+xml;base64,', out)
+        self.assertIn('<img src="median.png"', self.diff('<img src="median.png">', ""))
+
+
 class SystemPromptStyle(unittest.TestCase):
     def test_default_style_when_empty(self):
         for empty in ("", "   ", None):

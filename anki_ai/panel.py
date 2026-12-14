@@ -622,7 +622,7 @@ class ChatWidget(QWidget):
         from .improve import ImproveDialog
 
         current = self.target.context().fields
-        dlg = ImproveDialog(self.window(), current, new_fields, rationale)
+        dlg = ImproveDialog(self.window(), current, new_fields, rationale, images=self._diagrams)
         if not dlg.exec():
             return False
         selected = dlg.selected()
