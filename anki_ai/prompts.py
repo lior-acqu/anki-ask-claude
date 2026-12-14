@@ -413,3 +413,26 @@ def extract_diagrams(text: str) -> tuple[list[Diagram], list[str]]:
     if _OPEN_SVG_BLOCK in rest:
         problems.append("a drawing was cut off before it was finished")
     return diagrams, problems
+
+
+HELP_TEXT = """**What you can do here**
+
+- **Ask anything** about this card or its topic. Claude sees the card's fields, and the back only after you flip the card (unless changed in ⚙).
+- **Explain intuitively** / **Give example**: one-click explanations of the card.
+- **Improve card**: Claude suggests clearer wording. You see the changes, can edit the HTML, and choose what to apply.
+- **Fact-check**: checks the card for mistakes, with a button to apply fixes.
+- **Edit this card from the chat**: e.g. *"add this example to the back of the card"* or *"based on this chat, improve the card"*.
+- **New cards**: *"make a card about this"* adds a Basic card to the same deck (tagged *ask-claude*).
+- **Diagrams and graphs**: *"draw a graph of …"*, then **Add to front** / **Add to back** or put it on a new card. Claude draws diagrams, not photos.
+- **Math** is written in LaTeX and shown as formulas.
+- **Your style**: ✎ Prompt changes how Claude answers. ⚙ has the model, language and sign-in. **New chat** starts over.
+- Open or close this panel with **{shortcut}** or the **✦ Ask Claude** button. Everything you change can be undone with Edit → Undo.
+
+Try one (click to put it in the box):"""
+
+HELP_EXAMPLES = [
+    "Why is this true? Explain it intuitively.",
+    "Draw a diagram that shows this",
+    "Add this example to the back of the card",
+    "Make a new card about this",
+]

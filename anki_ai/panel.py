@@ -18,6 +18,7 @@ from aqt.qt import (
     QPlainTextEdit,
     QPushButton,
     Qt,
+    QTextCursor,
     QTimer,
     QVBoxLayout,
     QWidget,
@@ -40,11 +41,13 @@ body { margin: 0; padding: 10px 10px 30px; font-size: 14px; line-height: 1.45; }
 .user { background: rgba(80,140,255,.16); margin-left: 18%; }
 .assistant { background: rgba(127,127,127,.10); margin-right: 4%; }
 .error { background: rgba(255,80,80,.16); }
+.help { background: rgba(127,127,127,.10); border: 1px solid rgba(127,127,127,.25); }
+.help .actions a { background: rgba(127,127,127,.18); }
 .info { color: gray; font-size: 12.5px; text-align: center; background: none; }
 .pending::after { content: "▍"; animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .actions { margin-top: 6px; }
-.actions a { display: inline-block; margin-right: 8px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+.actions a { display: inline-block; margin: 0 8px 5px 0; padding: 3px 9px; border-radius: 6px; cursor: pointer;
   background: rgba(80,140,255,.22); color: inherit; text-decoration: none; font-size: 13px; }
 .empty { color: gray; text-align: center; margin-top: 40px; }
 .diagram { margin: 8px 0 2px; }
@@ -158,6 +161,11 @@ class ChatWidget(QWidget):
             b.clicked.connect(lambda _=False, k=qa.key: self.run_quick_action(k))
             actions.addWidget(b)
             self.action_buttons.append(b)
+        self.help_btn = QPushButton("?")
+        self.help_btn.setToolTip("What can Claude do here?")
+        self.help_btn.setFixedWidth(32)
+        self.help_btn.clicked.connect(self.show_help)
+        actions.addWidget(self.help_btn)
         layout.addLayout(actions)
 
         bottom = QHBoxLayout()
@@ -640,7 +648,21 @@ class ChatWidget(QWidget):
 
     # ------------------------------------------------------------ bridge / busy state
 
+    def show_help(self) -> None:
+        """Lists everything the chat can do. Shown only to the user, never sent to Claude."""
+        if self.messages and self.messages[-1].role == "help":
+            self._render(scroll=True)
+            return
+        shortcut = self._cfg().get("shortcut") or "Ctrl+Shift+A"
+        self._add(ChatMessage("help", prompts.HELP_TEXT.format(shortcut=shortcut),
+                              actions=[(t, "try:" + t) for t in prompts.HELP_EXAMPLES]))
+
     def _on_bridge(self, cmd: str) -> None:
+        if cmd.startswith("try:"):  # a help example: put it in the box to send or adjust
+            self.input.setPlainText(cmd[4:])
+            self.input.moveCursor(QTextCursor.MoveOperation.End)
+            self.input.setFocus()
+            return
         if cmd.startswith("fix:"):
             idx = int(cmd.split(":", 1)[1])
             if 0 <= idx < len(self.messages):
@@ -704,7 +726,7 @@ class ChatWidget(QWidget):
             else:
                 body = (
                     '<div class="empty">Ask anything about this card,<br>'
-                    "or use one of the quick actions below.</div>"
+                    "or use one of the quick actions below.<br>Press <b>?</b> to see everything Claude can do.</div>"
                 )
         else:
             parts = []
